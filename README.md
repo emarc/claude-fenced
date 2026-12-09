@@ -12,6 +12,7 @@ claude                                   # projectA read-write, projectB invisib
 claude --fence-ro ../shared-lib          # plus a read-only folder
 claude --fence-rw ../projectA-docs -c    # plus a read-write folder, then `claude -c`
 codex                                    # same thing for codex
+claude --fence-gpu                       # plus the GPU, e.g. for hardware video encoding
 claude --fence-shell                     # bash in the same sandbox, to look around
 claude --fence-dry-run                   # show the generated fence config
 ```
@@ -33,7 +34,8 @@ echo 'export PATH="$HOME/Projects/claude-fenced/bin:$PATH"' >> ~/.bashrc
 picked from the name it was called as. For another tool, add a symlink (it gets
 the generic profile: no yolo flag, `~/.<tool>` read-write) or a profile in `fenced`.
 
-To bypass the fence for one run: `FENCED_OFF=1 claude`.
+To bypass the fence for one run: `FENCED_OFF=1 claude`. `--fence-shell` and
+`--fence-dry-run` refuse to run with it set.
 
 ## What the agent can see
 
@@ -42,7 +44,8 @@ To bypass the fence for one run: `FENCED_OFF=1 claude`.
 | read-write | current directory; the main repo's `.git` when in a git worktree; `--fence-rw` / `--add-dir` dirs; tool state (`~/.claude`, `~/.codex`, `~/.gemini` for agy); package caches (`~/.npm`, `~/.m2/repository`, `~/.gradle/caches`, `~/.cargo/registry`, `~/.vaadin`, ...); `~/.cache/fenced` as `XDG_CACHE_HOME`, shared by fenced sessions only |
 | read-only | `--fence-ro` dirs; mise tool installs and config; git config; system dirs (`/usr`, `/etc`, ...) |
 | read-only inside writable state | tool config that would run code in *later* sessions: `~/.claude/{settings.json,hooks,plugins,skills,statusline*,...}`, `~/.codex/{config.toml,skills,...}`, `~/.gemini/{config,antigravity-cli/{settings,hooks}.json,...}` |
-| invisible | everything else in `$HOME` (`~/.ssh`, `~/.config/gh`, `~/.aws`, other projects, ...), `/run/user/$UID` (D-Bus, keyring, Hyprland, gnupg sockets) |
+| invisible | everything else in `$HOME` (`~/.ssh`, `~/.config/gh`, `~/.aws`, other projects, ...), `/run/user/$UID` (D-Bus, keyring, Hyprland, gnupg sockets), the Docker socket |
+| devices | only `/dev/null`, `zero`, `random`, `tty` and the like; `--fence-gpu` / `FENCED_GPU=1` adds the GPU render nodes (`/dev/dri/renderD*`) |
 | network | unrestricted in and out; servers bind on the host, so a dev server on `0.0.0.0:PORT` is reachable over Tailscale |
 
 The wrapper refuses to run in `$HOME` or `/`, or to grant them.
@@ -54,6 +57,7 @@ Extra dirs can also come from `FENCED_RO` / `FENCED_RW` (colon-separated) or
 FENCED_RO_DIRS=(~/Projects/shared-lib)
 FENCED_RW_DIRS=()
 FENCED_MISE_TOOLS=(gh playwright)   # the default
+FENCED_GPU=1                        # the GPU in every session
 ```
 
 ## Tools inside the fence
@@ -154,6 +158,12 @@ How it works:
   follows the symlink, so both keep using the same file. Inside the fence
   `CLAUDE_CONFIG_DIR=~/.claude` points claude at it directly.
 - `/tmp` is private per session, so you can't hand files over through `/tmp`.
+- Docker doesn't work inside: its socket is hidden, because the Docker API
+  amounts to root on the host. Build and start containers from a normal
+  terminal. The ports they publish on localhost are reachable from inside.
+- `--fence-gpu` exposes every render node. On a machine with two GPUs, ffmpeg
+  picks the first one (`renderD128`) unless told otherwise, so name the node
+  if you need the other.
 - Fence always write-protects `.git/hooks`, shell rc files and `.vscode`/`.idea`
   dirs, so e.g. `husky install` fails.
 - Chromium, Chrome and Playwright browsers run, but only with `--no-sandbox`

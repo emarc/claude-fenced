@@ -47,8 +47,12 @@ that doesn't apply here. Don't port it over.
    by a later, possibly unfenced, session.
 3. **Inside a fence already** (`FENCE_SANDBOX` set, e.g. the agent runs
    `claude -p`): exec the real tool directly. Nested bwrap is not attempted.
+   Same branch for `FENCED_OFF=1`, where leading `--fence-*` options are
+   dropped, except `--fence-shell`/`--fence-dry-run`, which die: dropped,
+   `--fence-shell -c SCRIPT` started an unfenced agent with SCRIPT as its prompt.
 4. **Parse `--fence-*` options.** Only leading ones, so prompts aren't mangled.
-   Tool `--add-dir`/`--cd` values also get rw access.
+   Tool `--add-dir`/`--cd` values also get rw access. `--fence-gpu` puts the
+   `/dev/dri/renderD*` nodes in fence's `devices.allow`.
 5. **Build the fence JSON** with jq and pass it via `--settings /dev/fd/3`.
    Settings are always explicit, because otherwise fence auto-loads a
    `fence.json` from the cwd or its parents, and a repo could ship one.
@@ -88,8 +92,22 @@ Re-verify these if fence is upgraded.
   stop `connect()` on sockets. `systemd-run --user` over the session D-Bus ran a
   command outside the sandbox. `denyRead: ["/run/user/$UID"]` blocks it, and the
   wrapper also unsets `DBUS_SESSION_BUS_ADDRESS`. The abstract X11 socket was
-  refused. `/run/docker.sock` is safe only because the user is not in the
-  `docker` group; revisit if that changes.
+  refused.
+- **Docker socket, a second escape (2026-12-07):** the user has been in the
+  `docker` group since 2026-09-25, and the group carries into the fence (shown
+  as `nobody`). `DOCKER_HOST=unix:///run/docker.sock docker ps` worked inside,
+  and that API is root on the host. It went unnoticed because the CLI's default
+  `/var/run/docker.sock` doesn't exist inside. The wrapper now adds
+  `/run/docker.sock` to `denyRead` (fence binds `/dev/null` over it), but only
+  if it exists at launch. Ports published on localhost stay reachable.
+  Still connectable and **not assessed**: `/run/dbus/system_bus_socket`,
+  `/run/tailscale/tailscaled.sock`, systemd's varlink sockets, cups, avahi.
+- **GPU (2026-12-07):** fence's `/dev` holds only null, zero, full, random,
+  urandom and tty, so there is no `/dev/dri`. `devices: {allow: [<node>]}`
+  binds exactly the listed nodes. With the render nodes allowed, `hevc_vaapi`
+  main10 on the Intel HD 630 (`renderD129`; `renderD128` is the Radeon) ran
+  inside at host speed, about 2× `libx265 superfast`. `hevc_qsv` fails on this
+  box even unfenced. `devices.mode` (`auto`/`minimal`/`host`) is untested.
 - A symlink in `allowRead` is **not** reproduced inside: the path is simply
   absent. That, plus claude creating `~/.claude.json.lock` and
   `~/.claude.json.tmp.*` next to the file (with an unlocked in-place write as
@@ -137,5 +155,10 @@ Re-verify these if fence is upgraded.
   poisoning it remains possible.
 - Codex remote control (`codex remote-control start`, an experimental daemon)
   is not wired up.
+- Docker is blocked outright; there is no opt-in. A container started outside
+  can still be tested from inside over its published localhost port.
 - No automated tests yet. Test manually with `--fence-dry-run` and
   `--fence-shell -c '...'` (e.g. `ls ~/Projects`, `timeout 5 systemd-run --user true`).
+  A session working on this repo usually runs unfenced with `FENCED_OFF=1`
+  inherited, so run them as `env -u FENCED_OFF ./fenced claude --fence-shell -c '...'`
+  and look for `FENCE_SANDBOX=1` in the output.

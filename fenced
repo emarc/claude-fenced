@@ -28,6 +28,7 @@ Fence options (must come before any tool args):
   --fence-ro DIR      Grant read-only access to DIR (also passed as --add-dir)
   --fence-rw DIR      Grant read-write access to DIR (also passed as --add-dir)
   --fence-herdr       Expose the herdr socket (agent status; lets the agent drive herdr)
+  --fence-gpu         Expose the GPU render nodes (hardware video encoding, GL/Vulkan)
   --fence-shell [ARGS]  Run bash (with ARGS) in the same sandbox instead of the tool
   --fence-dry-run     Print the fence config and command, don't run
   --fence-help        This help
@@ -37,14 +38,15 @@ A tool arg `--add-dir DIR` is passed through and also grants read-write access.
 Environment:
   FENCED_RO, FENCED_RW   Colon-separated extra read-only / read-write dirs
   FENCED_HERDR=1         Same as --fence-herdr
+  FENCED_GPU=1           Same as --fence-gpu
   FENCED_OFF=1           Run the real tool unfenced (escape hatch)
   FENCED_DEBUG=1         Run fence with --debug
   FENCED_QUIET=1         No startup summary
   FENCED_<TOOL>_BIN      Path to the real binary (e.g. FENCED_CLAUDE_BIN)
 
 Config: ~/.config/claude-fenced/config (bash; may set FENCED_RO_DIRS=(...),
-FENCED_RW_DIRS=(...), FENCED_HERDR=1, FENCED_MISE_TOOLS=(...)). Not visible
-inside the sandbox.
+FENCED_RW_DIRS=(...), FENCED_HERDR=1, FENCED_GPU=1, FENCED_MISE_TOOLS=(...)).
+Not visible inside the sandbox.
 
 Inside the fence, mise tools' real bin dirs come first on PATH and ~/.local/bin
 (Omarchy's mise wrappers, which can't run there) last. FENCED_MISE_TOOLS
@@ -261,17 +263,23 @@ esac
 
 # Already inside a fence (e.g. the agent runs `claude -p` itself): run directly.
 if [[ -n ${FENCE_SANDBOX:-} || ${FENCED_OFF:-0} == 1 ]]; then
-  [[ ${FENCED_OFF:-0} == 1 ]] && note "FENCED_OFF=1: running $tool UNFENCED"
   # Don't hand --fence-* to the tool ("unknown option"); nested fences can't
   # grant more access, and unfenced they're moot.
   if [[ ${1:-} == --fence-* ]]; then
     [[ -n ${FENCE_SANDBOX:-} ]] && die "already inside a fence; $1 can't grant access from here (exit the fenced shell/agent first)"
     while [[ ${1:-} == --fence-* ]]; do
+      case $1 in
+        --fence-help) usage; exit 0 ;;
+        # These change what runs. Dropped, the agent itself would start, unfenced,
+        # with the rest as its args: `--fence-shell -c SCRIPT` = continue, prompt SCRIPT.
+        --fence-shell|--fence-dry-run) die "FENCED_OFF=1: $1 needs the fence (unset FENCED_OFF)" ;;
+      esac
       note "FENCED_OFF=1: ignoring $1"
       case $1 in --fence-ro|--fence-rw) shift ;; esac
       shift
     done
   fi
+  [[ ${FENCED_OFF:-0} == 1 ]] && note "FENCED_OFF=1: running $tool UNFENCED"
   for e in "${extra_env[@]}"; do [[ -n ${FENCE_SANDBOX:-} ]] && export "$e"; done
   exec -a "$tool" "$real" "${yolo[@]}" "$@"
 fi
@@ -293,7 +301,7 @@ cfg=${XDG_CONFIG_HOME:-$H/.config}/claude-fenced/config
 ro=("${FENCED_RO_DIRS[@]}") rw=("${FENCED_RW_DIRS[@]}")
 IFS=: read -ra _ro <<<"${FENCED_RO:-}"; ro+=("${_ro[@]}")
 IFS=: read -ra _rw <<<"${FENCED_RW:-}"; rw+=("${_rw[@]}")
-herdr=${FENCED_HERDR:-0} shell=0 dry=0 add_dirs=()
+herdr=${FENCED_HERDR:-0} gpu=${FENCED_GPU:-0} shell=0 dry=0 add_dirs=()
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -302,6 +310,7 @@ while [[ $# -gt 0 ]]; do
     --fence-rw) [[ $# -ge 2 ]] || die "$1 needs a dir"; rw+=("$2"); add_dirs+=("$2"); shift 2 ;;
     --fence-rw=*) rw+=("${1#*=}"); add_dirs+=("${1#*=}"); shift ;;
     --fence-herdr) herdr=1; shift ;;
+    --fence-gpu) gpu=1; shift ;;
     --fence-shell) shell=1; shift ;;
     --fence-dry-run) dry=1; shift ;;
     --fence-help) usage; exit 0 ;;
@@ -452,10 +461,22 @@ if [[ $herdr == 1 ]]; then
   fi
 fi
 
+# GPU render nodes (hardware video encoding, GL/Vulkan) are opt-in: fence's
+# /dev is minimal, so they don't exist inside otherwise. Render nodes only;
+# card nodes can also drive displays.
+devices=()
+if [[ $gpu == 1 ]]; then
+  for p in /dev/dri/renderD*; do [[ -c $p ]] && devices+=("$p"); done
+  [[ ${#devices[@]} -gt 0 ]] || note "--fence-gpu: no /dev/dri/renderD* nodes, ignoring"
+fi
+
 # /run/user/$UID holds the D-Bus session bus (systemd-run --user = escape,
 # keyring), hyprland, pipewire, gnupg... Fence mounts /run read-only but
 # sockets stay connectable, so hide it.
 deny_read=("/run/user/$(id -u)")
+# Same for the Docker socket, which members of the `docker` group can connect
+# to: its API is root on the host (bind-mount / into a container).
+[[ -e /run/docker.sock ]] && deny_read+=(/run/docker.sock)
 
 # --- fence config ------------------------------------------------------------------
 json_array() { if [[ $# -eq 0 ]]; then echo '[]'; else printf '%s\n' "$@" | jq -R . | jq -s 'unique'; fi; }
@@ -467,9 +488,11 @@ settings=$(jq -n \
   --argjson allowWrite "$(json_array "${allow_write[@]}")" \
   --argjson denyWrite "$(json_array "${deny_write[@]}")" \
   --argjson denyRead "$(json_array "${deny_read[@]}")" \
+  --argjson devices "$(json_array "${devices[@]}")" \
   '{network: {allowedDomains: ["*"], allowLocalBinding: true, allowLocalOutbound: true},
     filesystem: {defaultDenyRead: true, allowRead: $allowRead, allowWrite: $allowWrite,
                  denyWrite: $denyWrite, denyRead: $denyRead},
+    devices: {allow: $devices},
     allowPty: true}')
 
 if [[ $shell == 1 ]]; then
@@ -541,6 +564,7 @@ fi
 note "$tool fenced to $work"
 for d in "${rw[@]}"; do [[ -n $d ]] && note "  rw: $(abs "$d")"; done
 for d in "${ro[@]}"; do [[ -n $d ]] && note "  ro: $(abs "$d")"; done
+for d in "${devices[@]}"; do note "  gpu: $d"; done
 
 # Settings go in via an fd, so no temp file is left behind and no repo-local
 # fence.json can be picked up. argv[0] "$tool" helps Orca's fast-path detection.
