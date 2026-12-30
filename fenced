@@ -249,9 +249,15 @@ case $tool in
     extra_env=(CLAUDE_CONFIG_DIR="$H/.claude")
     ;;
   codex)
+    # Hook trust is saved in config.toml, which is read-only inside, so the
+    # "Hooks need review" screen can't be answered there. Skip it: hooks run
+    # inside the fence anyway. hooks.json is made read-only in return, so one
+    # project's agent can't plant a hook for the next project's session.
+    # Not with FENCED_OFF=1: unfenced, the review works and should happen.
     yolo=(--dangerously-bypass-approvals-and-sandbox); add_dir_flag=--add-dir
+    [[ ${FENCED_OFF:-0} == 1 && -z ${FENCE_SANDBOX:-} ]] || yolo+=(--dangerously-bypass-hook-trust)
     state_rw=("${CODEX_HOME:-$H/.codex}")
-    protect=("${CODEX_HOME:-$H/.codex}/"{config.toml,AGENTS.md,skills,prompts,rules})
+    protect=("${CODEX_HOME:-$H/.codex}/"{config.toml,hooks.json,AGENTS.md,skills,prompts,rules})
     ;;
   agy)
     # Google Antigravity CLI (replaces gemini-cli); still keeps state in ~/.gemini.
@@ -353,6 +359,21 @@ allow_read=()
 for d in "${rw[@]}"; do [[ -n $d ]] || continue; d=$(abs "$d"); guard "$d"; [[ -e $d ]] || die "no such dir: $d"; allow_write+=("$d"); done
 for d in "${ro[@]}"; do [[ -n $d ]] || continue; d=$(abs "$d"); guard "$d"; [[ -e $d ]] || die "no such dir: $d"; allow_read+=("$d"); done
 
+# Codex: trust the granted folders for this run. A folder with its own .codex/
+# config gets a "Trust this folder?" screen, and saving the answer fails because
+# config.toml is read-only inside (codex then also starts its app-server daemon
+# and shows the Agent Command Center). -c replaces the whole projects table, but
+# only for this invocation; a quoted dotted key (projects."/p".trust_level) is
+# not understood, hence the inline table.
+if [[ $tool == codex ]]; then
+  trust=("${allow_write[@]}")
+  if top=$(git -C "$work" rev-parse --show-toplevel 2>/dev/null); then trust+=("$top"); fi
+  if gd=$(git -C "$work" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [[ $gd == */.git ]]; then
+    trust+=("${gd%/.git}")
+  fi
+  yolo+=(-c "projects={$(jq -rn '$ARGS.positional | unique | map(tojson + "={trust_level=\"trusted\"}") | join(",")' --args "${trust[@]}")}")
+fi
+
 # Git worktree: the shared .git dir of the main repo must be writable to commit.
 if gd=$(git -C "$work" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
   [[ $gd == "$work"/* ]] || { allow_write+=("$gd"); note "git: also granting $gd"; }
@@ -400,6 +421,9 @@ fi
 
 # Tool state (read-write) and executable config (read-only again).
 # deny_write only covers paths that exist; an absent hooks.json could be created inside.
+if [[ $tool == codex && -d ${CODEX_HOME:-$H/.codex} && ! -e ${CODEX_HOME:-$H/.codex}/hooks.json && $dry == 0 ]]; then
+  echo '{}' >"${CODEX_HOME:-$H/.codex}/hooks.json"
+fi
 if [[ $tool == agy ]]; then
   mkdir -p "$H/.gemini/config" "$H/.gemini/antigravity-cli"
   for f in settings.json hooks.json; do

@@ -153,6 +153,28 @@ Re-verify these if fence is upgraded.
   grants `/var/cache/fontconfig` and `~/.cache/fontconfig` read-only. Prebuilt
   caches are enough, and rw would let a fenced agent poison files that
   unfenced apps parse.
+- **Codex folder trust (codex 0.166.0, 2026-12-22):** in a folder with its own
+  `.codex/` config that isn't listed under `[projects]` in `config.toml`, codex
+  shows "Trust this folder?" even in yolo mode, and saving fails because
+  `config.toml` is read-only inside. The wrapper passes
+  `-c 'projects={"<dir>"={trust_level="trusted"}}'` for the work dir, rw dirs,
+  git toplevel and worktree main repo; that suppresses the screen. The form
+  `-c 'projects."<dir>".trust_level=...'` does not work. Tested with the real
+  binary and a throwaway `CODEX_HOME`, not through fence.
+  **Not assessed:** on that trust screen codex installs a copy of itself to
+  `$CODEX_HOME/packages/app-server-daemon/` and starts it as a daemon
+  (`app-server --managed-daemon`, socket in `$CODEX_HOME`) that outlives the
+  TUI. That is a writable binary in shared state, and a daemon that sessions
+  from other fences (or unfenced ones) might attach to. `codex agents` and
+  `codex remote-control` use the same daemon.
+- **Codex hook trust (same date):** new or changed hooks give a "Hooks need
+  review" screen; trust is saved in `config.toml`, so it fails inside. The
+  wrapper passes `--dangerously-bypass-hook-trust` (accepted before
+  subcommands; verified that a `hooks.json` hook then runs, and doesn't when
+  the screen is skipped). In return `hooks.json` is in `protect`, created as
+  `{}` if missing. Unfenced codex still asks for review; the flag is left out
+  with `FENCED_OFF=1`. **Not checked:** hooks
+  brought in by codex plugins, and where those are stored.
 - Claude's `uds-messaging` falls back to a private `/tmp/cc-socks-0`
   (cross-session messaging is isolated; intentional).
 

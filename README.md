@@ -44,7 +44,7 @@ To bypass the fence for one run: `FENCED_OFF=1 claude`. `--fence-shell` and
 |---|---|
 | read-write | current directory; the main repo's `.git` when in a git worktree; `--fence-rw` / `--add-dir` dirs; tool state (`~/.claude`, `~/.codex`, `~/.gemini` for agy); package caches (`~/.npm`, `~/.m2/repository`, `~/.gradle/caches`, `~/.cargo/registry`, `~/.vaadin`, ...); `~/.cache/fenced` as `XDG_CACHE_HOME`, shared by fenced sessions only |
 | read-only | `--fence-ro` dirs; mise tool installs and config; git config; system dirs (`/usr`, `/etc`, ...) |
-| read-only inside writable state | tool config that would run code in *later* sessions: `~/.claude/{settings.json,hooks,plugins,skills,statusline*,...}`, `~/.codex/{config.toml,skills,...}`, `~/.gemini/{config,antigravity-cli/{settings,hooks}.json,...}` |
+| read-only inside writable state | tool config that would run code in *later* sessions: `~/.claude/{settings.json,hooks,plugins,skills,statusline*,...}`, `~/.codex/{config.toml,hooks.json,skills,...}`, `~/.gemini/{config,antigravity-cli/{settings,hooks}.json,...}` |
 | invisible | everything else in `$HOME` (`~/.ssh`, `~/.config/gh`, `~/.aws`, other projects, ...), `/run/user/$UID` (D-Bus, keyring, Hyprland, gnupg sockets), the Docker socket |
 | devices | only `/dev/null`, `zero`, `random`, `tty` and the like; `--fence-gpu` / `FENCED_GPU=1` adds the GPU render nodes (`/dev/dri/renderD*`); `--fence-dev` / `FENCED_DEV=1` gives the host's live `/dev` with the devices you could open at launch hidden, except serial ports |
 | network | unrestricted in and out; servers bind on the host, so a dev server on `0.0.0.0:PORT` is reachable over Tailscale |
@@ -173,6 +173,11 @@ How it works:
   and nothing inside can create a new pty (tmux, `script`). Use it for the
   sessions that need it, not as a default. Your user still needs permission
   on the port itself (on Arch: the `uucp` group).
+- Codex saves folder trust and hook approvals in `~/.codex/config.toml`, which
+  is read-only inside, so the wrapper answers both up front: the granted
+  folders count as trusted for that run, and hooks run without the "Hooks need
+  review" screen. They run inside the fence. Install or change codex hooks from
+  an unfenced session (`FENCED_OFF=1 codex`), where the review still applies.
 - Fence always write-protects `.git/hooks`, shell rc files and `.vscode`/`.idea`
   dirs, so e.g. `husky install` fails.
 - Chromium, Chrome and Playwright browsers run, but only with `--no-sandbox`
