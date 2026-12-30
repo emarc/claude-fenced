@@ -52,7 +52,9 @@ that doesn't apply here. Don't port it over.
    `--fence-shell -c SCRIPT` started an unfenced agent with SCRIPT as its prompt.
 4. **Parse `--fence-*` options.** Only leading ones, so prompts aren't mangled.
    Tool `--add-dir`/`--cd` values also get rw access. `--fence-gpu` puts the
-   `/dev/dri/renderD*` nodes in fence's `devices.allow`.
+   `/dev/dri/renderD*` nodes in fence's `devices.allow`. `--fence-dev` switches
+   to `devices.mode: "host"` and puts every device node the user can open at
+   launch in `denyRead`, except `ttyACM*`/`ttyUSB*` and the core nodes.
 5. **Build the fence JSON** with jq and pass it via `--settings /dev/fd/3`.
    Settings are always explicit, because otherwise fence auto-loads a
    `fence.json` from the cwd or its parents, and a repo could ship one.
@@ -107,7 +109,21 @@ Re-verify these if fence is upgraded.
   binds exactly the listed nodes. With the render nodes allowed, `hevc_vaapi`
   main10 on the Intel HD 630 (`renderD129`; `renderD128` is the Radeon) ran
   inside at host speed, about 2× `libx265 superfast`. `hevc_qsv` fails on this
-  box even unfenced. `devices.mode` (`auto`/`minimal`/`host`) is untested.
+  box even unfenced.
+- **`--fence-dev` (2026-12-10):** `devices.allow` takes no globs and binds each
+  node once, so a serial port that re-enumerates (ESP32 on reset) goes stale.
+  `devices.mode: "host"` is `--dev-bind /dev /dev`: live, but with the host's
+  `/dev/pts` (other terminals' ptys, owned by the user), `/dev/shm`, and on
+  this box writable kvm, snd, video, i2c, dri cards, fuse, net/tun, tty1.
+  `denyRead` does apply on top of it: a node gets `/dev/null` bound over it, a
+  dir an empty tmpfs that is writable (so `/dev/shm` turns private; Python
+  `shared_memory` works). Inside, masked nodes look like openable char devices;
+  check with `stat -c %Hr:%Lr` (1:3 = masked). After masking, only the core
+  nodes were openable. With `/dev/pts` masked, pty creation fails (`script`: "No
+  such device") and `ttyname` fails, but `/dev/tty` works, the claude TUI starts
+  and `-p` works.
+  **Not yet tested with a real board**: that a re-enumerated ttyACM shows up
+  inside, and flashing. The user was not in `uucp` at the time.
 - A symlink in `allowRead` is **not** reproduced inside: the path is simply
   absent. That, plus claude creating `~/.claude.json.lock` and
   `~/.claude.json.tmp.*` next to the file (with an unlocked in-place write as
@@ -155,6 +171,10 @@ Re-verify these if fence is upgraded.
   poisoning it remains possible.
 - Codex remote control (`codex remote-control start`, an experimental daemon)
   is not wired up.
+- `--fence-dev` is a denylist taken at launch: devices plugged in later are
+  visible (subject to Unix permissions), including a USB node that had been
+  masked and re-enumerates. Chosen over a udev-mirrored directory of serial
+  nodes because that needed root-installed rules. Not meant as a default.
 - Docker is blocked outright; there is no opt-in. A container started outside
   can still be tested from inside over its published localhost port.
 - No automated tests yet. Test manually with `--fence-dry-run` and

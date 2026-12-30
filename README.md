@@ -13,6 +13,7 @@ claude --fence-ro ../shared-lib          # plus a read-only folder
 claude --fence-rw ../projectA-docs -c    # plus a read-write folder, then `claude -c`
 codex                                    # same thing for codex
 claude --fence-gpu                       # plus the GPU, e.g. for hardware video encoding
+claude --fence-dev                       # plus hot-plugged devices, e.g. to flash an ESP32
 claude --fence-shell                     # bash in the same sandbox, to look around
 claude --fence-dry-run                   # show the generated fence config
 ```
@@ -45,7 +46,7 @@ To bypass the fence for one run: `FENCED_OFF=1 claude`. `--fence-shell` and
 | read-only | `--fence-ro` dirs; mise tool installs and config; git config; system dirs (`/usr`, `/etc`, ...) |
 | read-only inside writable state | tool config that would run code in *later* sessions: `~/.claude/{settings.json,hooks,plugins,skills,statusline*,...}`, `~/.codex/{config.toml,skills,...}`, `~/.gemini/{config,antigravity-cli/{settings,hooks}.json,...}` |
 | invisible | everything else in `$HOME` (`~/.ssh`, `~/.config/gh`, `~/.aws`, other projects, ...), `/run/user/$UID` (D-Bus, keyring, Hyprland, gnupg sockets), the Docker socket |
-| devices | only `/dev/null`, `zero`, `random`, `tty` and the like; `--fence-gpu` / `FENCED_GPU=1` adds the GPU render nodes (`/dev/dri/renderD*`) |
+| devices | only `/dev/null`, `zero`, `random`, `tty` and the like; `--fence-gpu` / `FENCED_GPU=1` adds the GPU render nodes (`/dev/dri/renderD*`); `--fence-dev` / `FENCED_DEV=1` gives the host's live `/dev` with the devices you could open at launch hidden, except serial ports |
 | network | unrestricted in and out; servers bind on the host, so a dev server on `0.0.0.0:PORT` is reachable over Tailscale |
 
 The wrapper refuses to run in `$HOME` or `/`, or to grant them.
@@ -164,6 +165,14 @@ How it works:
 - `--fence-gpu` exposes every render node. On a machine with two GPUs, ffmpeg
   picks the first one (`renderD128`) unless told otherwise, so name the node
   if you need the other.
+- `--fence-dev` is for flashing and serial monitors: `/dev/ttyACM*` and
+  `/dev/ttyUSB*` work and survive the board re-enumerating on reset. Everything
+  else your user can open when the session starts is hidden (other terminals'
+  ptys, sound, cameras, kvm, ...), and `/dev/shm` is private. Two catches:
+  a device plugged in *after* the start is visible if your user may open it,
+  and nothing inside can create a new pty (tmux, `script`). Use it for the
+  sessions that need it, not as a default. Your user still needs permission
+  on the port itself (on Arch: the `uucp` group).
 - Fence always write-protects `.git/hooks`, shell rc files and `.vscode`/`.idea`
   dirs, so e.g. `husky install` fails.
 - Chromium, Chrome and Playwright browsers run, but only with `--no-sandbox`

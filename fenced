@@ -29,6 +29,8 @@ Fence options (must come before any tool args):
   --fence-rw DIR      Grant read-write access to DIR (also passed as --add-dir)
   --fence-herdr       Expose the herdr socket (agent status; lets the agent drive herdr)
   --fence-gpu         Expose the GPU render nodes (hardware video encoding, GL/Vulkan)
+  --fence-dev         Expose the host's live /dev, for hot-plugged hardware (flashing
+                      over /dev/ttyACM*, /dev/ttyUSB*); other devices are hidden
   --fence-shell [ARGS]  Run bash (with ARGS) in the same sandbox instead of the tool
   --fence-dry-run     Print the fence config and command, don't run
   --fence-help        This help
@@ -39,13 +41,15 @@ Environment:
   FENCED_RO, FENCED_RW   Colon-separated extra read-only / read-write dirs
   FENCED_HERDR=1         Same as --fence-herdr
   FENCED_GPU=1           Same as --fence-gpu
+  FENCED_DEV=1           Same as --fence-dev
   FENCED_OFF=1           Run the real tool unfenced (escape hatch)
   FENCED_DEBUG=1         Run fence with --debug
   FENCED_QUIET=1         No startup summary
   FENCED_<TOOL>_BIN      Path to the real binary (e.g. FENCED_CLAUDE_BIN)
 
 Config: ~/.config/claude-fenced/config (bash; may set FENCED_RO_DIRS=(...),
-FENCED_RW_DIRS=(...), FENCED_HERDR=1, FENCED_GPU=1, FENCED_MISE_TOOLS=(...)).
+FENCED_RW_DIRS=(...), FENCED_HERDR=1, FENCED_GPU=1, FENCED_DEV=1,
+FENCED_MISE_TOOLS=(...)).
 Not visible inside the sandbox.
 
 Inside the fence, mise tools' real bin dirs come first on PATH and ~/.local/bin
@@ -301,7 +305,7 @@ cfg=${XDG_CONFIG_HOME:-$H/.config}/claude-fenced/config
 ro=("${FENCED_RO_DIRS[@]}") rw=("${FENCED_RW_DIRS[@]}")
 IFS=: read -ra _ro <<<"${FENCED_RO:-}"; ro+=("${_ro[@]}")
 IFS=: read -ra _rw <<<"${FENCED_RW:-}"; rw+=("${_rw[@]}")
-herdr=${FENCED_HERDR:-0} gpu=${FENCED_GPU:-0} shell=0 dry=0 add_dirs=()
+herdr=${FENCED_HERDR:-0} gpu=${FENCED_GPU:-0} dev=${FENCED_DEV:-0} shell=0 dry=0 add_dirs=()
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -311,6 +315,7 @@ while [[ $# -gt 0 ]]; do
     --fence-rw=*) rw+=("${1#*=}"); add_dirs+=("${1#*=}"); shift ;;
     --fence-herdr) herdr=1; shift ;;
     --fence-gpu) gpu=1; shift ;;
+    --fence-dev) dev=1; shift ;;
     --fence-shell) shell=1; shift ;;
     --fence-dry-run) dry=1; shift ;;
     --fence-help) usage; exit 0 ;;
@@ -478,6 +483,26 @@ deny_read=("/run/user/$(id -u)")
 # to: its API is root on the host (bind-mount / into a container).
 [[ -e /run/docker.sock ]] && deny_read+=(/run/docker.sock)
 
+# --fence-dev: the host's /dev instead of fence's minimal one. A USB serial
+# adapter gets a new node each time it re-enumerates (an ESP32 does on every
+# reset), so a node bound at launch goes stale; only a live /dev follows that.
+# Unix permissions still apply inside, so hide what this user can open right
+# now, except the serial ports (and the render nodes with --fence-gpu): the
+# other terminals' ptys, sound, cameras, kvm, the VT... Mounts under /dev are
+# hidden whole; /dev/shm becomes a private tmpfs. Devices plugged in later are
+# not hidden. With /dev/pts hidden, no new ptys can be made inside.
+dev_hidden=()
+if [[ $dev == 1 ]]; then
+  keep=(! -name 'ttyACM*' ! -name 'ttyUSB*')
+  [[ $gpu == 1 ]] && keep+=(! -name 'renderD*')
+  mapfile -t dev_hidden < <(
+    find /dev -mindepth 1 -maxdepth 1 -type d -exec mountpoint -q {} \; -print
+    find /dev -xdev \( -type c -o -type b \) \( -readable -o -writable \) "${keep[@]}" \
+      ! -path /dev/null ! -path /dev/zero ! -path /dev/full ! -path /dev/random \
+      ! -path /dev/urandom ! -path /dev/tty ! -path /dev/ptmx 2>/dev/null)
+  deny_read+=("${dev_hidden[@]}")
+fi
+
 # --- fence config ------------------------------------------------------------------
 json_array() { if [[ $# -eq 0 ]]; then echo '[]'; else printf '%s\n' "$@" | jq -R . | jq -s 'unique'; fi; }
 # allowedDomains "*": no network namespace, so outbound is direct and ports
@@ -489,10 +514,11 @@ settings=$(jq -n \
   --argjson denyWrite "$(json_array "${deny_write[@]}")" \
   --argjson denyRead "$(json_array "${deny_read[@]}")" \
   --argjson devices "$(json_array "${devices[@]}")" \
+  --argjson dev "$dev" \
   '{network: {allowedDomains: ["*"], allowLocalBinding: true, allowLocalOutbound: true},
     filesystem: {defaultDenyRead: true, allowRead: $allowRead, allowWrite: $allowWrite,
                  denyWrite: $denyWrite, denyRead: $denyRead},
-    devices: {allow: $devices},
+    devices: (if $dev == 1 then {mode: "host"} else {allow: $devices} end),
     allowPty: true}')
 
 if [[ $shell == 1 ]]; then
@@ -565,6 +591,7 @@ note "$tool fenced to $work"
 for d in "${rw[@]}"; do [[ -n $d ]] && note "  rw: $(abs "$d")"; done
 for d in "${ro[@]}"; do [[ -n $d ]] && note "  ro: $(abs "$d")"; done
 for d in "${devices[@]}"; do note "  gpu: $d"; done
+[[ $dev == 1 ]] && note "  dev: host /dev, minus ${#dev_hidden[@]} devices this user could open (serial ports stay)"
 
 # Settings go in via an fd, so no temp file is left behind and no repo-local
 # fence.json can be picked up. argv[0] "$tool" helps Orca's fast-path detection.
