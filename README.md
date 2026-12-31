@@ -64,15 +64,34 @@ FENCED_GPU=1                        # the GPU in every session
 ## Tools inside the fence
 
 Omarchy's `~/.local/bin/<tool>` scripts are mise wrappers that run
-`mise use -g` (update or install) before starting the tool. That needs write
-access to mise's config, installs and caches, which the fence keeps read-only
-because those binaries also run unfenced. So inside the fence, PATH has mise's
-real bin dirs (`mise bin-paths`, for the work dir) first and `~/.local/bin`
-last. Tools in `FENCED_MISE_TOOLS` that aren't installed yet (playwright's
-wrapper installs on first use) are installed by the wrapper before the fence
-starts. Updating them is left to normal, unfenced use. A tool that is neither
-installed nor listed won't run inside: add it to `FENCED_MISE_TOOLS`, or run it
-once outside.
+`mise use -g` before starting the tool. That needs write access to mise's
+config, installs and caches, which the fence keeps read-only because those
+binaries also run unfenced. So inside the fence, PATH has mise's real bin dirs
+(`mise bin-paths`, for the work dir) first and `~/.local/bin` last. Tools in
+`FENCED_MISE_TOOLS` that aren't installed yet (playwright's wrapper installs on
+first use) are installed by the wrapper before the fence starts. A tool that is
+neither installed nor listed won't run inside: add it to `FENCED_MISE_TOOLS`, or
+run it once outside.
+
+### Updates
+
+With `"latest"` in mise's config, `mise use -g` installs a missing tool but
+never moves an installed one forward, so Omarchy's wrappers don't update
+anything. `fenced` therefore runs `mise upgrade --global --no-prune <tool>` for
+the agent itself before each launch, outside the fence, and says so when the
+version changed. Sessions already running keep their version: the old install
+stays on disk, and each session is started from its versioned path.
+`FENCED_UPDATE=0` (environment or config file) turns this off.
+
+Don't use the tools' own updaters (`codex`'s "Update available" hint,
+`claude update`, `npm i -g`): they fail inside the fence, and outside they
+install a second copy next to mise's. Other mise tools (`gh`, `playwright`, ...)
+are not upgraded by `fenced`; run `mise upgrade` for those.
+
+`claude --fence-help` (or `codex`, ...) lists the settings in effect for the
+current directory, with where each one is set: the real binary, the arguments
+added, granted dirs, herdr/gpu/dev, env files and the config file.
+`fenced --help` lists the ones that don't depend on the tool.
 
 ## Secrets and per-project tokens
 

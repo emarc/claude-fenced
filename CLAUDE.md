@@ -37,10 +37,19 @@ that doesn't apply here. Don't port it over.
 
 ## How it works (fenced, top to bottom)
 
-1. **Resolve the real binary.** Walk PATH, skipping ourselves. Omarchy's
-   `~/.local/bin/<tool>` is a mise wrapper (`mise use -g` to update, then
-   `mise x`). When found, the wrapper runs the update step unfenced, then
-   `mise which <tool>`. The real binary keeps basename `<tool>`, which Orca needs.
+1. **Resolve the real binary.** The config file is sourced first. Then walk
+   PATH, skipping ourselves. Omarchy's `~/.local/bin/<tool>` is a mise wrapper
+   (`mise use -g`, then `mise x`); a mise install dir or shim directly on PATH
+   counts too. For those the wrapper runs, unfenced,
+   `mise upgrade --global --no-prune <tool>` (`FENCED_UPDATE=0` skips it), then
+   takes `mise which <tool>` with the `latest` symlink resolved to the version
+   dir. The real binary keeps basename `<tool>`, which Orca needs.
+   `mise use -g` alone never upgrades: with `"latest"` in the config it
+   resolves to the installed version (seen 2026-12-30: codex stuck on 0.166.0
+   with 0.180.0 out). Old versions are kept so running sessions aren't touched.
+   **Not tested for real:** the upgrade itself, since the session that wrote
+   this was fenced (mise dirs ro). Checked: `--dry-run` picks the new version,
+   and a failing upgrade falls back to the installed one with a note.
 2. **Tool profile.** Sets the yolo flag, the state dir (rw), and "protect"
    paths (rw state made read-only again: hooks, settings, plugins, statusline,
    codex `config.toml`). Those would otherwise let a fenced agent get code run
@@ -51,6 +60,8 @@ that doesn't apply here. Don't port it over.
    dropped, except `--fence-shell`/`--fence-dry-run`, which die: dropped,
    `--fence-shell -c SCRIPT` started an unfenced agent with SCRIPT as its prompt.
 4. **Parse `--fence-*` options.** Only leading ones, so prompts aren't mangled.
+   `--fence-help` adds the settings in effect and their source (config file,
+   environment, option, default); `pre` holds the pre-config environment for that.
    Tool `--add-dir`/`--cd` values also get rw access. `--fence-gpu` puts the
    `/dev/dri/renderD*` nodes in fence's `devices.allow`. `--fence-dev` switches
    to `devices.mode: "host"` and puts every device node the user can open at
