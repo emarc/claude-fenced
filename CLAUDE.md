@@ -47,9 +47,12 @@ that doesn't apply here. Don't port it over.
    `mise use -g` alone never upgrades: with `"latest"` in the config it
    resolves to the installed version (seen 2026-12-30: codex stuck on 0.166.0
    with 0.180.0 out). Old versions are kept so running sessions aren't touched.
-   **Not tested for real:** the upgrade itself, since the session that wrote
-   this was fenced (mise dirs ro). Checked: `--dry-run` picks the new version,
-   and a failing upgrade falls back to the installed one with a note.
+   A `--dry-run` comes first; only when it reports a new version is
+   "upgrading <tool> A -> B ..." printed and the upgrade run, since the
+   download is a silent wait of several seconds otherwise.
+   Seen working 2026-12-31: a launch took claude 2.1.351 -> 2.1.358 and kept
+   2.1.351 on disk. The announcement and the failure note were only tested
+   with a stand-in `mise`.
 2. **Tool profile.** Sets the yolo flag, the state dir (rw), and "protect"
    paths (rw state made read-only again: hooks, settings, plugins, statusline,
    codex `config.toml`). Those would otherwise let a fenced agent get code run

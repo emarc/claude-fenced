@@ -248,14 +248,18 @@ resolve_real() {
     if [[ $(realpath "$cand") == */mise/@(installs|shims)/* ]] ||
        head -c 4096 "$cand" 2>/dev/null | grep -q 'mise x'; then
       if [[ -z ${FENCE_SANDBOX:-} ]]; then
-        local old new
+        local old want
         old=$(mise_real)
         [[ -n $old ]] || MISE_MINIMUM_RELEASE_AGE=0 mise use -g --quiet "$tool" >&2 || true
         if [[ -n $old && ${FENCED_UPDATE:-1} != 0 ]]; then
-          MISE_MINIMUM_RELEASE_AGE=0 mise upgrade --global --no-prune --quiet "$tool" >&2 ||
-            note "mise upgrade $tool failed; using the installed version"
-          new=$(mise_real)
-          [[ $new == "$old" ]] || note "upgraded $tool: $(mise_ver "$old") -> $(mise_ver "$new")"
+          # Ask first (fast), so the wait for a download is announced.
+          want=$(MISE_MINIMUM_RELEASE_AGE=0 mise upgrade --global --dry-run "$tool" 2>&1 |
+                 sed -n 's/^Would install .*@//p' | head -1) || true
+          if [[ -n $want ]]; then
+            note "upgrading $tool $(mise_ver "$old") -> $want ..."
+            MISE_MINIMUM_RELEASE_AGE=0 mise upgrade --global --no-prune --quiet "$tool" >&2 || true
+            [[ $(mise_real) != "$old" ]] || note "upgrade failed; using $tool $(mise_ver "$old")"
+          fi
         fi
       fi
       mise_real | grep . && return
